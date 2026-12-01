@@ -40,6 +40,10 @@ impl crate::HrefFetcher for BlockingReqwestResolver {
                 return None;
             }
         };
+        if !resp.status().is_success() {
+            crate::utils::log_warn!("failed to fetch '{}': status {}", href, resp.status());
+            return None;
+        }
         let content_type = crate::utils::content_type_of(resp.headers());
         match resp.bytes() {
             Ok(b) => Some(crate::FetchedResource {
@@ -115,5 +119,31 @@ mod tests {
             pixmap.pixel(199, 199).unwrap(),
             resvg::tiny_skia::PremultipliedColorU8::from_rgba(0, 127, 255, 255).unwrap()
         );
+    }
+
+    #[test]
+    fn fetch_bytes() {
+        use crate::HrefFetcher;
+        let mut s = mockito::Server::new();
+        s.mock("GET", "/font.ttf")
+            .with_status(200)
+            .with_header("content-type", "font/ttf")
+            .with_body(b"font-bytes")
+            .create();
+        s.mock("GET", "/missing.ttf")
+            .with_status(404)
+            .with_body("not found")
+            .create();
+
+        let resolver = BlockingReqwestResolver::default();
+        let fetched = resolver.fetch(&format!("{}/font.ttf", s.url())).unwrap();
+        assert_eq!(fetched.body.as_slice(), b"font-bytes");
+        assert_eq!(fetched.content_type.as_deref(), Some("font/ttf"));
+        // 非 2xx は失敗扱い (エラーページ本文を返さない)
+        assert!(resolver
+            .fetch(&format!("{}/missing.ttf", s.url()))
+            .is_none());
+        // 対象外のスキーム
+        assert!(resolver.fetch("s3://bucket/key").is_none());
     }
 }

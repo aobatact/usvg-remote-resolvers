@@ -81,6 +81,10 @@ impl crate::HrefFetcher for HttpCacheReqwestResolver {
                         return None;
                     }
                 };
+                if !resp.status().is_success() {
+                    crate::utils::log_warn!("failed to fetch '{}': status {}", href, resp.status());
+                    return None;
+                }
                 let content_type = crate::utils::content_type_of(resp.headers());
                 match resp.bytes().await {
                     Ok(b) => Some(crate::FetchedResource {
