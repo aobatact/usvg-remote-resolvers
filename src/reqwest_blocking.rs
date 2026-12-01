@@ -1,5 +1,4 @@
 use super::HrefStringResolver;
-use crate::utils::ImageKindTypes;
 
 /// Blocking Reqwest resolver.
 ///
@@ -29,11 +28,11 @@ impl From<reqwest::blocking::Client> for BlockingReqwestResolver {
     }
 }
 
-impl HrefStringResolver<'_> for BlockingReqwestResolver {
-    fn is_target(&self, href: &str) -> bool {
-        crate::utils::is_remote_url(href)
-    }
-    fn get_image_kind(&self, href: &str, options: &usvg::Options) -> Option<usvg::ImageKind> {
+impl crate::HrefFetcher for BlockingReqwestResolver {
+    fn fetch(&self, href: &str) -> Option<crate::FetchedResource> {
+        if !crate::utils::is_remote_url(href) {
+            return None;
+        }
         let resp = match self.client.get(href).send() {
             Ok(resp) => resp,
             Err(e) => {
@@ -41,29 +40,31 @@ impl HrefStringResolver<'_> for BlockingReqwestResolver {
                 return None;
             }
         };
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok());
-        let image_type = match ImageKindTypes::get_image_type(content_type, href) {
-            Some(t) => t,
-            None => {
-                crate::utils::log_warn!(
-                    "unsupported image type for '{}' (content-type: {:?})",
-                    href,
-                    content_type
-                );
-                return None;
-            }
-        };
-        let body = match resp.bytes() {
-            Ok(b) => b.to_vec(),
+        if !resp.status().is_success() {
+            crate::utils::log_warn!("failed to fetch '{}': status {}", href, resp.status());
+            return None;
+        }
+        let content_type = crate::utils::content_type_of(resp.headers());
+        match resp.bytes() {
+            Ok(b) => Some(crate::FetchedResource {
+                content_type,
+                body: std::sync::Arc::new(b.to_vec()),
+            }),
             Err(e) => {
                 crate::utils::log_warn!("failed to read response body for '{}': {}", href, e);
-                return None;
+                None
             }
-        };
-        image_type.into_image_kind(body.into(), options)
+        }
+    }
+}
+
+impl HrefStringResolver<'_> for BlockingReqwestResolver {
+    fn is_target(&self, href: &str) -> bool {
+        crate::utils::is_remote_url(href)
+    }
+    fn get_image_kind(&self, href: &str, options: &usvg::Options) -> Option<usvg::ImageKind> {
+        let fetched = crate::HrefFetcher::fetch(self, href)?;
+        crate::fetched_into_image_kind(href, fetched, options)
     }
 }
 
@@ -118,5 +119,31 @@ mod tests {
             pixmap.pixel(199, 199).unwrap(),
             resvg::tiny_skia::PremultipliedColorU8::from_rgba(0, 127, 255, 255).unwrap()
         );
+    }
+
+    #[test]
+    fn fetch_bytes() {
+        use crate::HrefFetcher;
+        let mut s = mockito::Server::new();
+        s.mock("GET", "/font.ttf")
+            .with_status(200)
+            .with_header("content-type", "font/ttf")
+            .with_body(b"font-bytes")
+            .create();
+        s.mock("GET", "/missing.ttf")
+            .with_status(404)
+            .with_body("not found")
+            .create();
+
+        let resolver = BlockingReqwestResolver::default();
+        let fetched = resolver.fetch(&format!("{}/font.ttf", s.url())).unwrap();
+        assert_eq!(fetched.body.as_slice(), b"font-bytes");
+        assert_eq!(fetched.content_type.as_deref(), Some("font/ttf"));
+        // 非 2xx は失敗扱い (エラーページ本文を返さない)
+        assert!(resolver
+            .fetch(&format!("{}/missing.ttf", s.url()))
+            .is_none());
+        // 対象外のスキーム
+        assert!(resolver.fetch("s3://bucket/key").is_none());
     }
 }

@@ -30,7 +30,14 @@
 //! - `reqwest`: Enable the `reqwest` resolver.
 //! - `reqwest_blocking`: Enable the `reqwest_blocking` resolver.
 //!
+//! # Fetching raw bytes
+//!
+//! Resolvers also implement [`HrefFetcher`], which returns the raw bytes of a resource
+//! without interpreting it as an image. This is useful for loading other resources such as
+//! fonts with the same transport (and cache) as images.
+//!
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use usvg::{ImageHrefStringResolverFn, ImageKind, Options};
 
@@ -43,6 +50,55 @@ pub mod reqwest_http_cache;
 #[cfg(feature = "s3")]
 pub mod s3;
 mod utils;
+
+/// A resource fetched by a [`HrefFetcher`] as raw bytes.
+#[derive(Debug, Clone)]
+pub struct FetchedResource {
+    /// The content type reported by the source (e.g. HTTP `Content-Type`), if any.
+    pub content_type: Option<String>,
+    /// The raw body bytes.
+    pub body: Arc<Vec<u8>>,
+}
+
+/// Fetches the raw bytes referenced by an `href`, without interpreting them as an image.
+///
+/// Use this to load non-image resources (e.g. font files) with the same transport and cache
+/// as image resolution.
+///
+/// ```
+/// use usvg_remote_resolvers::{FileResolver, HrefFetcher};
+///
+/// let fetcher = FileResolver::new();
+/// let path = std::path::Path::new("./test_data/gray.png").canonicalize().unwrap();
+/// let fetched = fetcher.fetch(&format!("file://{}", path.display())).unwrap();
+/// assert!(!fetched.body.is_empty());
+/// ```
+pub trait HrefFetcher: Send + Sync {
+    /// Fetch the resource at `href`.
+    /// Returns `None` if the `href` is not handled by this fetcher or fetching fails.
+    fn fetch(&self, href: &str) -> Option<FetchedResource>;
+}
+
+/// Convert fetched bytes into an [`ImageKind`](`usvg::ImageKind`),
+/// detecting the image type from the content type or the extension of `href`.
+#[allow(dead_code)] // used only by network resolvers (feature-gated)
+pub(crate) fn fetched_into_image_kind(
+    href: &str,
+    fetched: FetchedResource,
+    options: &Options,
+) -> Option<ImageKind> {
+    let Some(image_type) =
+        crate::utils::ImageKindTypes::get_image_type(fetched.content_type.as_deref(), href)
+    else {
+        crate::utils::log_warn!(
+            "unsupported image type for '{}' (content-type: {:?})",
+            href,
+            fetched.content_type
+        );
+        return None;
+    };
+    image_type.into_image_kind(fetched.body, options)
+}
 
 /// HrefStringResolver is a trait that is used to resolve the `href` attribute of the `<image>` tag.
 /// It will be converted to [`ImageHrefResolver`](`usvg::ImageHrefResolver`) to be set in the [`Options`](`usvg::Options`).
@@ -65,10 +121,7 @@ pub trait HrefStringResolver<'a>: Send + Sync {
                 }
                 result
             } else {
-                crate::utils::log_warn!(
-                    "image href '{}' is not a target for this resolver",
-                    href
-                );
+                crate::utils::log_warn!("image href '{}' is not a target for this resolver", href);
                 None
             }
         })
@@ -183,6 +236,26 @@ impl<'a> HrefStringResolver<'a> for FileResolver {
     }
 }
 
+impl HrefFetcher for FileResolver {
+    fn fetch(&self, href: &str) -> Option<FetchedResource> {
+        let path = Self::strip_file_scheme(href)?;
+        if !self.is_path_allowed(path) {
+            crate::utils::log_warn!("file path '{}' is not in the allowed directories", path);
+            return None;
+        }
+        match std::fs::read(path) {
+            Ok(body) => Some(FetchedResource {
+                content_type: None,
+                body: Arc::new(body),
+            }),
+            Err(e) => {
+                crate::utils::log_warn!("failed to read '{}': {}", path, e);
+                None
+            }
+        }
+    }
+}
+
 /// A resolver that tries the `primary` resolver first, and falls back to the `fallback` resolver
 /// if the primary does not handle the `href` or fails to resolve it.
 ///
@@ -232,6 +305,18 @@ where
                     .then(|| self.fallback.get_image_kind(href, options))
                     .flatten()
             })
+    }
+}
+
+impl<T, U> HrefFetcher for FallbackResolver<T, U>
+where
+    T: HrefFetcher,
+    U: HrefFetcher,
+{
+    fn fetch(&self, href: &str) -> Option<FetchedResource> {
+        self.primary
+            .fetch(href)
+            .or_else(|| self.fallback.fetch(href))
     }
 }
 
@@ -330,17 +415,15 @@ mod tests {
 
     #[test]
     fn file_resolver_allowed_dirs() {
-        let test_data_dir = std::path::Path::new("./test_data")
-            .canonicalize()
-            .unwrap();
+        let test_data_dir = std::path::Path::new("./test_data").canonicalize().unwrap();
         let abs_path = std::path::Path::new("./test_data/gray.png")
             .canonicalize()
             .unwrap();
         let file_url = format!("file://{}", abs_path.display());
 
         // Allowed dir includes test_data -> should resolve
-        let resolver =
-            FileResolver::with_allowed_dirs(vec![test_data_dir.clone()]).with_fallback(DefaultResolver);
+        let resolver = FileResolver::with_allowed_dirs(vec![test_data_dir.clone()])
+            .with_fallback(DefaultResolver);
         let mut options = Options::default();
         resolver.set_into_options(&mut options);
 
@@ -370,8 +453,8 @@ mod tests {
         let file_url = format!("file://{}", abs_path.display());
 
         // Allowed dir is /tmp -> test_data path should be blocked
-        let resolver =
-            FileResolver::with_allowed_dirs(vec![PathBuf::from("/tmp")]).with_fallback(DefaultResolver);
+        let resolver = FileResolver::with_allowed_dirs(vec![PathBuf::from("/tmp")])
+            .with_fallback(DefaultResolver);
         let mut options = Options::default();
         resolver.set_into_options(&mut options);
 
@@ -392,5 +475,36 @@ mod tests {
             pixmap.pixel(0, 0).unwrap(),
             resvg::tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 0, 0).unwrap()
         );
+    }
+
+    #[test]
+    fn file_fetcher() {
+        let abs_path = std::path::Path::new("./test_data/gray.png")
+            .canonicalize()
+            .unwrap();
+        let file_url = format!("file://{}", abs_path.display());
+        let fetched = FileResolver::new().fetch(&file_url).unwrap();
+        assert_eq!(
+            fetched.body.as_slice(),
+            include_bytes!("../test_data/gray.png").as_slice()
+        );
+        assert!(FileResolver::new()
+            .fetch("https://example.com/a.png")
+            .is_none());
+        assert!(FileResolver::with_allowed_dirs(vec![PathBuf::from("/tmp")])
+            .fetch(&file_url)
+            .is_none());
+    }
+
+    #[test]
+    fn fallback_fetcher() {
+        let abs_path = std::path::Path::new("./test_data/gray.png")
+            .canonicalize()
+            .unwrap();
+        let file_url = format!("file://{}", abs_path.display());
+        // primary は許可外で失敗、fallback で取得できる
+        let fetcher = FileResolver::with_allowed_dirs(vec![PathBuf::from("/tmp")])
+            .with_fallback(FileResolver::new());
+        assert!(fetcher.fetch(&file_url).is_some());
     }
 }

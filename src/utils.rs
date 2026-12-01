@@ -15,6 +15,19 @@ pub fn is_remote_url(href: &str) -> bool {
     href.starts_with("https://") || href.starts_with("http://")
 }
 
+/// Read the `Content-Type` header as an owned string.
+#[cfg(any(
+    feature = "reqwest",
+    feature = "reqwest_blocking",
+    feature = "reqwest_http_cache"
+))]
+pub(crate) fn content_type_of(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
 /// Represents the image format types supported by usvg.
 pub enum ImageKindTypes {
     /// JPEG image format.
