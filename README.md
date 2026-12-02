@@ -39,6 +39,63 @@ let tree = usvg::Tree::from_str(
 .unwrap();
 ```
 
+### WebAssembly (WASIp3)
+
+Enable the `wasip3` feature to fetch images via the host's `wasi:http/client@0.3.0`
+interface when building a component for `wasm32-wasip2`.
+
+The resolver blocks while waiting for the HTTP response, and the Component Model
+only allows that inside an **async** export. Call it from an async WASIp3 export
+such as `wasi:cli/run@0.3.0` (via `wasip3::cli::command::export!` in a `cdylib`)
+or a `wasi:http` handler. Calling it from a plain `fn main()` traps with
+`cannot block a synchronous task before returning`.
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+usvg = "0.47"
+usvg-remote-resolvers = { version = "0.2", default-features = false, features = ["wasip3"] }
+wasip3 = "0.7"
+```
+
+```rust
+use usvg_remote_resolvers::{HrefStringResolver, wasip3::WasiP3HttpResolver};
+
+struct Cmd;
+
+impl wasip3::exports::cli::run::Guest for Cmd {
+    async fn run() -> Result<(), ()> {
+        let mut options = usvg::Options::default();
+        WasiP3HttpResolver::new().set_into_options(&mut options);
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+            <image href="https://example.com/image.png" width="10" height="10"/>
+        </svg>"#;
+        let _tree = usvg::Tree::from_str(svg, &options).map_err(|_| ())?;
+        Ok(())
+    }
+}
+
+wasip3::cli::command::export!(Cmd);
+```
+
+Build and run with a host that supports the (draft) WASIp3 `wasi:http` interface:
+
+```sh
+cargo build --target wasm32-wasip2 --release
+wasmtime run -S p3 -S http -W component-model-async target/wasm32-wasip2/release/your_crate.wasm
+```
+
+Redirects are followed (up to 10 by default) and a `User-Agent` of
+`usvg-remote-resolvers/<version>` is sent. Both can be configured:
+
+```rust
+let resolver = WasiP3HttpResolver::new()
+    .with_user_agent("my-app/1.0")
+    .with_max_redirects(5);
+```
+
 ## License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
