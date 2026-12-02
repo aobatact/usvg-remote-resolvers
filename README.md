@@ -56,7 +56,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 usvg = "0.47"
-usvg-remote-resolvers = { version = "0.2", default-features = false, features = ["wasip3"] }
+usvg-remote-resolvers = { version = "0.3", default-features = false, features = ["wasip3"] }
 wasip3 = "0.7"
 ```
 
