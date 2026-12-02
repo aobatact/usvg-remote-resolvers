@@ -112,19 +112,32 @@ impl HrefStringResolver<'_> for WasiP3HttpResolver {
     }
 
     fn get_image_kind(&self, href: &str, options: &usvg::Options) -> Option<usvg::ImageKind> {
-        let (image_type, body) = wasip3::wit_bindgen::block_on(self.fetch(href))?;
-        image_type.into_image_kind(body.into(), options)
+        let fetched = crate::HrefFetcher::fetch(self, href)?;
+        crate::fetched_into_image_kind(href, fetched, options)
+    }
+}
+
+impl crate::HrefFetcher for WasiP3HttpResolver {
+    /// Fetch the resource, blocking the current component task.
+    ///
+    /// The same calling-context requirement as image resolution applies: this
+    /// must be called from an async-lifted export task.
+    fn fetch(&self, href: &str) -> Option<crate::FetchedResource> {
+        if !crate::utils::is_remote_url(href) {
+            return None;
+        }
+        wasip3::wit_bindgen::block_on(self.fetch_async(href))
     }
 }
 
 /// Result of a single request: either a final response or a redirect target.
 enum Step {
-    Done(crate::utils::ImageKindTypes, Vec<u8>),
+    Done(crate::FetchedResource),
     Redirect(http::Uri),
 }
 
 impl WasiP3HttpResolver {
-    async fn fetch(&self, href: &str) -> Option<(crate::utils::ImageKindTypes, Vec<u8>)> {
+    async fn fetch_async(&self, href: &str) -> Option<crate::FetchedResource> {
         let mut uri = match href.parse::<http::Uri>() {
             Ok(uri) => uri,
             Err(e) => {
@@ -135,7 +148,7 @@ impl WasiP3HttpResolver {
         let mut redirects = 0;
         loop {
             match self.fetch_once(href, &uri).await? {
-                Step::Done(image_type, body) => return Some((image_type, body)),
+                Step::Done(fetched) => return Some(fetched),
                 Step::Redirect(next) => {
                     if redirects >= self.max_redirects {
                         crate::utils::log_warn!(
@@ -267,21 +280,6 @@ impl WasiP3HttpResolver {
         }
 
         let content_type = header_str("content-type");
-        // Use the final URL so that the extension fallback reflects the redirect target.
-        let final_url = uri.to_string();
-        let image_type =
-            match crate::utils::ImageKindTypes::get_image_type(content_type.as_deref(), &final_url)
-            {
-                Some(t) => t,
-                None => {
-                    crate::utils::log_warn!(
-                        "unsupported image type for '{}' (content-type: {:?})",
-                        uri,
-                        content_type
-                    );
-                    return None;
-                }
-            };
 
         let (mut stream, trailers) =
             IncomingMessage::consume_body(response, wit_future::new(|| Ok(())).1);
@@ -317,7 +315,10 @@ impl WasiP3HttpResolver {
             }
         }
 
-        Some(Step::Done(image_type, body))
+        Some(Step::Done(crate::FetchedResource {
+            content_type,
+            body: std::sync::Arc::new(body),
+        }))
     }
 }
 
