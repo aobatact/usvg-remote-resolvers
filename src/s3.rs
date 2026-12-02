@@ -154,18 +154,15 @@ impl From<aws_sdk_s3::Client> for S3Resolver {
     }
 }
 
-impl<C: S3CacheStore> HrefStringResolver<'_> for CachedS3Resolver<C> {
-    fn is_target(&self, href: &str) -> bool {
-        is_s3_url(href)
-    }
-    fn get_image_kind(&self, href: &str, options: &usvg::Options) -> Option<usvg::ImageKind> {
+impl<C: S3CacheStore> crate::HrefFetcher for CachedS3Resolver<C> {
+    fn fetch(&self, href: &str) -> Option<crate::FetchedResource> {
+        if !is_s3_url(href) {
+            return None;
+        }
         let Some((bucket, key)) = parse_s3_url(href) else {
             crate::utils::log_warn!("invalid S3 URL: '{}'", href);
             return None;
         };
-        let client = self.client.clone();
-        let bucket = bucket.to_string();
-        let key = key.to_string();
         let cached = self.cache.get(href);
 
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -173,9 +170,9 @@ impl<C: S3CacheStore> HrefStringResolver<'_> for CachedS3Resolver<C> {
             return None;
         };
 
-        let (image_type, body) = tokio::task::block_in_place(|| {
+        tokio::task::block_in_place(|| {
             handle.block_on(async {
-                let mut req = client.get_object().bucket(&bucket).key(&key);
+                let mut req = self.client.get_object().bucket(bucket).key(key);
                 if let Some(ref cached) = cached {
                     req = req.if_none_match(&cached.etag);
                 }
@@ -184,20 +181,6 @@ impl<C: S3CacheStore> HrefStringResolver<'_> for CachedS3Resolver<C> {
                     Ok(resp) => {
                         let etag = resp.e_tag().unwrap_or_default().to_string();
                         let content_type = resp.content_type().map(|s| s.to_string());
-                        let image_type = match crate::utils::ImageKindTypes::get_image_type(
-                            content_type.as_deref(),
-                            &key,
-                        ) {
-                            Some(t) => t,
-                            None => {
-                                crate::utils::log_warn!(
-                                    "unsupported image type for '{}' (content-type: {:?})",
-                                    href,
-                                    content_type
-                                );
-                                return None;
-                            }
-                        };
                         let body: Arc<Vec<u8>> = match resp.body.collect().await {
                             Ok(b) => Arc::new(b.to_vec()),
                             Err(e) => {
@@ -215,24 +198,23 @@ impl<C: S3CacheStore> HrefStringResolver<'_> for CachedS3Resolver<C> {
                                 href,
                                 S3CacheEntry {
                                     etag,
-                                    content_type,
+                                    content_type: content_type.clone(),
                                     body: Arc::clone(&body),
                                 },
                             );
                         }
 
-                        Some((image_type, body))
+                        Some(crate::FetchedResource { content_type, body })
                     }
                     Err(err) => {
                         // 304 Not Modified — use cached entry
                         let raw = err.raw_response();
                         if raw.as_ref().is_some_and(|r| r.status().as_u16() == 304) {
                             let cached = cached?;
-                            let image_type = crate::utils::ImageKindTypes::get_image_type(
-                                cached.content_type.as_deref(),
-                                &key,
-                            )?;
-                            Some((image_type, cached.body))
+                            Some(crate::FetchedResource {
+                                content_type: cached.content_type,
+                                body: cached.body,
+                            })
                         } else {
                             crate::utils::log_warn!("S3 request failed for '{}': {}", href, err);
                             None
@@ -240,9 +222,17 @@ impl<C: S3CacheStore> HrefStringResolver<'_> for CachedS3Resolver<C> {
                     }
                 }
             })
-        })?;
+        })
+    }
+}
 
-        image_type.into_image_kind(body, options)
+impl<C: S3CacheStore> HrefStringResolver<'_> for CachedS3Resolver<C> {
+    fn is_target(&self, href: &str) -> bool {
+        is_s3_url(href)
+    }
+    fn get_image_kind(&self, href: &str, options: &usvg::Options) -> Option<usvg::ImageKind> {
+        let fetched = crate::HrefFetcher::fetch(self, href)?;
+        crate::fetched_into_image_kind(href, fetched, options)
     }
 }
 
