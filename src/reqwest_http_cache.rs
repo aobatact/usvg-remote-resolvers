@@ -45,7 +45,7 @@ impl HttpCacheReqwestResolver {
     }
 
     fn fetch_url(&self, url: url::Url) -> Option<crate::http::Fetched> {
-        crate::http::block_on(crate::http::fetch(&self.options, url, |url, timeout| {
+        crate::utils::block_on(crate::http::fetch(&self.options, url, |url, timeout| {
             let mut request = self.client.get(url);
             if let Some(timeout) = timeout {
                 request = request.timeout(timeout);

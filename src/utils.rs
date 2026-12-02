@@ -10,6 +10,29 @@ macro_rules! log_warn {
 }
 pub(crate) use log_warn;
 
+#[cfg(any(feature = "reqwest", feature = "reqwest_http_cache", feature = "s3"))]
+/// Run `future` to completion from synchronous code inside a
+/// multi-threaded tokio runtime.
+///
+/// Returns `None` (with a warning) instead of panicking when there is no
+/// runtime or the runtime is not multi-threaded, since
+/// [`tokio::task::block_in_place`] is only allowed there.
+pub(crate) fn block_on<F: std::future::Future>(future: F) -> Option<F::Output> {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        crate::utils::log_warn!("no tokio runtime found; cannot fetch remote resources");
+        return None;
+    };
+    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+        crate::utils::log_warn!(
+            "cannot fetch remote resources from a {:?} tokio runtime; \
+             use a multi-threaded runtime",
+            handle.runtime_flavor()
+        );
+        return None;
+    }
+    Some(tokio::task::block_in_place(|| handle.block_on(future)))
+}
+
 /// Read the `Content-Type` header as an owned string.
 #[cfg(any(
     feature = "reqwest",
