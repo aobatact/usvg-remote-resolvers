@@ -33,7 +33,8 @@
 //! - `reqwest`: Enable the `reqwest` resolver.
 //! - `reqwest_blocking`: Enable the `reqwest_blocking` resolver.
 //! - `wasip3`: Enable the [`wasip3::WasiP3HttpResolver`], which fetches images through the
-//!   WASIp3 `wasi:http/client` interface (for `wasm32-wasip2` components).
+//!   WASIp3 `wasi:http/client` interface (for `wasm32-wasip2` components; must be called
+//!   from an async export task).
 //!
 use std::path::PathBuf;
 

@@ -7,9 +7,54 @@ use crate::HrefStringResolver;
 /// `wasi:http/client@0.3.0` interface. It does not use sockets directly; the
 /// HTTP request is delegated to the WASI host.
 ///
+/// # Calling context
+///
 /// The `usvg` image href resolver API is synchronous, while WASIp3 HTTP is
 /// asynchronous, so this resolver blocks the current component task until the
 /// host response is complete.
+///
+/// The Component Model only allows *async-lifted* export tasks to block.
+/// Therefore the resolver (and any `usvg` parsing that uses it) must run
+/// inside an async WASIp3 export, such as `wasi:cli/run@0.3.0` exported with
+/// [`wasip3::cli::command::export!`] or a `wasi:http` handler. Calling it from
+/// a plain Rust `fn main()` (a synchronous WASIp2 `wasi:cli/run` export) traps
+/// with `cannot block a synchronous task before returning`.
+///
+/// # Example
+///
+/// Built as a `cdylib` for `wasm32-wasip2`:
+///
+/// ```no_run
+/// use usvg_remote_resolvers::{HrefStringResolver, wasip3::WasiP3HttpResolver};
+///
+/// struct Cmd;
+///
+/// impl wasip3::exports::cli::run::Guest for Cmd {
+///     async fn run() -> Result<(), ()> {
+///         let mut options = usvg::Options::default();
+///         WasiP3HttpResolver::new().set_into_options(&mut options);
+///
+///         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+///             <image href="https://example.com/image.png" width="10" height="10"/>
+///         </svg>"#;
+///         let _tree = usvg::Tree::from_str(svg, &options).map_err(|_| ())?;
+///         Ok(())
+///     }
+/// }
+///
+/// wasip3::cli::command::export!(Cmd);
+/// ```
+///
+/// Run it with a host that supports WASIp3, for example:
+///
+/// ```sh
+/// wasmtime run -S p3 -S http -W component-model-async component.wasm
+/// ```
+///
+/// # Limitations
+///
+/// - Redirects (3xx) are not followed; only 2xx responses are accepted.
+/// - No `User-Agent` header is sent, so some servers may reject the request.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WasiP3HttpResolver;
 
