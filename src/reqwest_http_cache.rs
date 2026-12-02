@@ -1,3 +1,4 @@
+use crate::http::HttpOptions;
 use crate::HrefStringResolver;
 
 /// A resolver that uses reqwest with HTTP cache middleware to fetch images.
@@ -7,29 +8,68 @@ use crate::HrefStringResolver;
 /// HTTP caching semantics.
 ///
 /// Like [`ReqwestResolver`](`crate::reqwest::ReqwestResolver`), this resolver
-/// can be used inside a [`tokio`] runtime but will block the current thread
-/// when resolving images. It *panics* if used with a current_thread runtime.
+/// must be used inside a multi-threaded [`tokio`] runtime and blocks the
+/// current thread when resolving images. Outside a runtime, or inside a
+/// `current_thread` runtime, it logs a warning and resolves nothing.
+///
+/// Fetches are limited by [`HttpOptions`]. Redirects are followed by the
+/// resolver (so every hop is checked and cached separately) when the
+/// underlying client does not follow them itself, as is the case for clients
+/// built with [`client_builder`](crate::http::client_builder) and the
+/// [`from_cache_options`](Self::from_cache_options) constructor.
 #[derive(Debug, Clone)]
 pub struct HttpCacheReqwestResolver {
     client: reqwest_middleware::ClientWithMiddleware,
+    options: HttpOptions,
 }
 
 impl HttpCacheReqwestResolver {
-    /// Create a new `HttpCacheReqwestResolver` with the given middleware client.
+    /// Create a new `HttpCacheReqwestResolver` with the given middleware client
+    /// and the default [`HttpOptions`].
     pub fn new(client: reqwest_middleware::ClientWithMiddleware) -> Self {
-        Self { client }
+        Self {
+            client,
+            options: HttpOptions::default(),
+        }
+    }
+
+    /// Replace the [`HttpOptions`] applied to each fetch.
+    pub fn with_options(mut self, options: HttpOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Get the [`HttpOptions`] applied to each fetch.
+    pub fn options(&self) -> &HttpOptions {
+        &self.options
+    }
+
+    fn fetch_url(&self, url: url::Url) -> Option<crate::http::Fetched> {
+        crate::http::block_on(crate::http::fetch(&self.options, url, |url, timeout| {
+            let mut request = self.client.get(url);
+            if let Some(timeout) = timeout {
+                request = request.timeout(timeout);
+            }
+            async move {
+                request.send().await.map_err(|e| match e {
+                    reqwest_middleware::Error::Reqwest(e) => crate::http::display_error(e),
+                    e => e.to_string(),
+                })
+            }
+        }))?
     }
 
     /// Create a new `HttpCacheReqwestResolver` from cache configuration.
     ///
-    /// This builds a default [`reqwest::Client`] with the given cache manager, mode, and options.
+    /// This builds a [`reqwest::Client`] from [`client_builder`](crate::http::client_builder)
+    /// with the given cache manager, mode, and options.
     /// Use [`new`](`Self::new`) if you need to customize the reqwest client or add other middleware.
     pub fn from_cache_options(
         manager: impl http_cache_reqwest::CacheManager + 'static,
         mode: http_cache_reqwest::CacheMode,
         options: http_cache_reqwest::HttpCacheOptions,
     ) -> Self {
-        Self::from_cache_options_with_client(reqwest::Client::new(), manager, mode, options)
+        Self::from_cache_options_with_client(crate::http::default_client(), manager, mode, options)
     }
 
     /// Create a new `HttpCacheReqwestResolver` from a custom [`reqwest::Client`] and cache configuration.
@@ -48,7 +88,7 @@ impl HttpCacheReqwestResolver {
                 options,
             }))
             .build();
-        Self { client }
+        Self::new(client)
     }
 
     /// Get the underlying [`ClientWithMiddleware`](`reqwest_middleware::ClientWithMiddleware`) of this resolver.
@@ -59,59 +99,24 @@ impl HttpCacheReqwestResolver {
 
 impl From<reqwest_middleware::ClientWithMiddleware> for HttpCacheReqwestResolver {
     fn from(client: reqwest_middleware::ClientWithMiddleware) -> Self {
-        Self { client }
+        Self::new(client)
     }
 }
 
 impl crate::HrefFetcher for HttpCacheReqwestResolver {
     fn fetch(&self, href: &str) -> Option<crate::FetchedResource> {
-        if !crate::utils::is_remote_url(href) {
-            return None;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            crate::utils::log_warn!("no tokio runtime found; cannot resolve '{}'", href);
-            return None;
-        };
-        tokio::task::block_in_place(|| {
-            handle.block_on(async {
-                let resp = match self.client.get(href).send().await {
-                    Ok(resp) => resp,
-                    Err(e) => {
-                        crate::utils::log_warn!("failed to fetch '{}': {}", href, e);
-                        return None;
-                    }
-                };
-                if !resp.status().is_success() {
-                    crate::utils::log_warn!("failed to fetch '{}': status {}", href, resp.status());
-                    return None;
-                }
-                let content_type = crate::utils::content_type_of(resp.headers());
-                match resp.bytes().await {
-                    Ok(b) => Some(crate::FetchedResource {
-                        content_type,
-                        body: std::sync::Arc::new(b.to_vec()),
-                    }),
-                    Err(e) => {
-                        crate::utils::log_warn!(
-                            "failed to read response body for '{}': {}",
-                            href,
-                            e
-                        );
-                        None
-                    }
-                }
-            })
-        })
+        let url = crate::http::parse_target(href)?;
+        self.fetch_url(url).map(|f| f.resource)
     }
 }
 
 impl HrefStringResolver<'_> for HttpCacheReqwestResolver {
     fn is_target(&self, href: &str) -> bool {
-        crate::utils::is_remote_url(href)
+        crate::http::is_target(href)
     }
     fn get_image_kind(&self, href: &str, options: &usvg::Options) -> Option<usvg::ImageKind> {
-        let fetched = crate::HrefFetcher::fetch(self, href)?;
-        crate::fetched_into_image_kind(href, fetched, options)
+        let url = crate::http::parse_target(href)?;
+        self.fetch_url(url)?.into_image_kind(options)
     }
 }
 

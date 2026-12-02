@@ -47,6 +47,12 @@ use std::sync::Arc;
 
 use usvg::{ImageHrefStringResolverFn, ImageKind, Options};
 
+#[cfg(any(
+    feature = "reqwest",
+    feature = "reqwest_blocking",
+    feature = "reqwest_http_cache"
+))]
+pub mod http;
 #[cfg(feature = "reqwest")]
 pub mod reqwest;
 #[cfg(feature = "reqwest_blocking")]
@@ -55,6 +61,13 @@ pub mod reqwest_blocking;
 pub mod reqwest_http_cache;
 #[cfg(feature = "s3")]
 pub mod s3;
+#[cfg(any(
+    feature = "reqwest",
+    feature = "reqwest_blocking",
+    feature = "reqwest_http_cache",
+    feature = "wasip3"
+))]
+mod url_util;
 mod utils;
 #[cfg(feature = "wasip3")]
 pub mod wasip3;

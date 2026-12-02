@@ -1,3 +1,4 @@
+use crate::url_util::{is_downgrade, parse_http_url, resolve_redirect, Redacted};
 use crate::HrefStringResolver;
 use std::fmt;
 use std::sync::Arc;
@@ -234,21 +235,7 @@ impl HrefStringResolver<'_> for WasiP3HttpResolver {
     fn get_image_kind(&self, href: &str, options: &usvg::Options) -> Option<usvg::ImageKind> {
         let url = parse_http_url(href)?;
         let (fetched, final_url) = self.fetch_blocking(url.clone())?;
-        // Prefer the URL that actually served the body, which may differ from
-        // `href` after redirects, but fall back to `href` when the final URL
-        // has no recognizable extension (e.g. a signed storage URL).
-        let final_url = Redacted(&final_url).to_string();
-        let source = if crate::utils::ImageKindTypes::get_image_type(
-            fetched.content_type.as_deref(),
-            &final_url,
-        )
-        .is_some()
-        {
-            final_url
-        } else {
-            Redacted(&url).to_string()
-        };
-        crate::fetched_into_image_kind(&source, fetched, options)
+        crate::url_util::fetched_into_image_kind(fetched, &url, &final_url, options)
     }
 }
 
@@ -298,10 +285,7 @@ impl WasiP3HttpResolver {
                         );
                         return None;
                     }
-                    if !self.allow_https_to_http
-                        && url.scheme() == "https"
-                        && next.scheme() == "http"
-                    {
+                    if !self.allow_https_to_http && is_downgrade(&url, &next) {
                         crate::utils::log_warn!(
                             "rejected redirect from https to http ('{}' -> '{}')",
                             Redacted(&url),
@@ -534,39 +518,6 @@ fn next_capacity(len: usize, content_length: Option<usize>, max_body_size: usize
     target.min(max_body_size.saturating_add(1))
 }
 
-/// Parse `href` as an absolute `http`/`https` URL, without the fragment.
-///
-/// This is the single place the scheme of a requested URL is checked; redirect
-/// targets are checked by [`resolve_redirect`] with the same helper.
-fn parse_http_url(href: &str) -> Option<Url> {
-    let mut url = Url::parse(href).ok()?;
-    if !is_http(&url) {
-        return None;
-    }
-    url.set_fragment(None);
-    Some(url)
-}
-
-fn is_http(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https")
-}
-
-/// Displays a URL with its user info removed.
-struct Redacted<'a>(&'a Url);
-
-impl fmt::Display for Redacted<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.username().is_empty() && self.0.password().is_none() {
-            return f.write_str(self.0.as_str());
-        }
-        let mut url = self.0.clone();
-        // Only fails for URLs that cannot have user info, which have none.
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
-        f.write_str(url.as_str())
-    }
-}
-
 /// The parts of a URL that make up a WASIp3 request target.
 #[derive(Debug, PartialEq)]
 struct RequestTarget {
@@ -640,123 +591,12 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Resolve a `Location` header value against the URL of the request that
-/// produced it. Only `http`/`https` targets are accepted; the fragment is dropped.
-fn resolve_redirect(base: &Url, location: &str) -> Option<Url> {
-    let location = location.trim();
-    if location.is_empty() {
-        return None;
-    }
-    let mut next = base.join(location).ok()?;
-    if !is_http(&next) {
-        return None;
-    }
-    next.set_fragment(None);
-    Some(next)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn r(base: &str, loc: &str) -> String {
-        resolve_redirect(&Url::parse(base).unwrap(), loc)
-            .unwrap()
-            .to_string()
-    }
-
     fn target(url: &str) -> RequestTarget {
         RequestTarget::from_url(&parse_http_url(url).unwrap())
-    }
-
-    #[test]
-    fn resolve_absolute() {
-        assert_eq!(
-            r("http://a.example/x/y.png", "https://b.example/z.png"),
-            "https://b.example/z.png"
-        );
-    }
-
-    #[test]
-    fn resolve_scheme_relative() {
-        assert_eq!(
-            r("https://a.example/x/y.png", "//b.example/z.png"),
-            "https://b.example/z.png"
-        );
-    }
-
-    #[test]
-    fn resolve_absolute_path() {
-        assert_eq!(
-            r("https://a.example/x/y.png?q=1", "/z.png"),
-            "https://a.example/z.png"
-        );
-    }
-
-    #[test]
-    fn resolve_relative_path() {
-        assert_eq!(
-            r("https://a.example/x/y.png", "z.png"),
-            "https://a.example/x/z.png"
-        );
-        assert_eq!(r("https://a.example", "z.png"), "https://a.example/z.png");
-        assert_eq!(
-            r("https://a.example/x/y/z.png", "../w.png"),
-            "https://a.example/x/w.png"
-        );
-    }
-
-    #[test]
-    fn resolve_query_only() {
-        assert_eq!(
-            r("https://a.example/x/y.png?a=1", "?b=2"),
-            "https://a.example/x/y.png?b=2"
-        );
-    }
-
-    #[test]
-    fn resolve_fragment_only_keeps_resource() {
-        assert_eq!(
-            r("https://a.example/x/y.png", "#top"),
-            "https://a.example/x/y.png"
-        );
-    }
-
-    #[test]
-    fn resolve_drops_fragment() {
-        assert_eq!(
-            r("https://a.example/x/y.png", "/z.png#frag"),
-            "https://a.example/z.png"
-        );
-    }
-
-    #[test]
-    fn resolve_encodes_location() {
-        assert_eq!(
-            r("https://a.example/x/y.png", "/画像 1.png"),
-            "https://a.example/%E7%94%BB%E5%83%8F%201.png"
-        );
-    }
-
-    #[test]
-    fn resolve_rejects_non_http() {
-        let base = Url::parse("https://a.example/").unwrap();
-        assert!(resolve_redirect(&base, " ").is_none());
-        assert!(resolve_redirect(&base, "file:///etc/passwd").is_none());
-        assert!(resolve_redirect(&base, "data:image/png;base64,AAAA").is_none());
-    }
-
-    #[test]
-    fn parse_accepts_http_case_insensitively() {
-        assert_eq!(
-            parse_http_url("HTTPS://A.example/x.png#f")
-                .unwrap()
-                .as_str(),
-            "https://a.example/x.png"
-        );
-        assert!(parse_http_url("file:///etc/passwd").is_none());
-        assert!(parse_http_url("data:image/png;base64,AAAA").is_none());
-        assert!(parse_http_url("relative/x.png").is_none());
     }
 
     #[test]
@@ -814,14 +654,6 @@ mod tests {
             auth("https://user@a.example/").as_deref(),
             Some("Basic dXNlcjo=")
         );
-    }
-
-    #[test]
-    fn redacted_hides_userinfo() {
-        let url = Url::parse("https://user:secret@a.example/x.png").unwrap();
-        assert_eq!(Redacted(&url).to_string(), "https://a.example/x.png");
-        let url = Url::parse("https://a.example/x.png").unwrap();
-        assert_eq!(Redacted(&url).to_string(), "https://a.example/x.png");
     }
 
     #[test]
