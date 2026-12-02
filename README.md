@@ -87,13 +87,24 @@ cargo build --target wasm32-wasip2 --release
 wasmtime run -S p3 -S http -W component-model-async target/wasm32-wasip2/release/your_crate.wasm
 ```
 
-Redirects are followed (up to 10 by default) and a `User-Agent` of
-`usvg-remote-resolvers/<version>` is sent. Both can be configured:
+By default, redirects are followed (up to 10, but never from `https` to `http`),
+a `User-Agent` of `usvg-remote-resolvers/<version>` is sent, the connect,
+first-byte and between-bytes timeouts are 30 seconds, and bodies larger than
+64 MiB are rejected. User info in the URL is sent as HTTP Basic authentication.
+All of these can be configured. When rendering untrusted SVGs, restrict which
+URLs may be fetched (including redirect targets) with a URL filter:
 
 ```rust
+use std::time::Duration;
+
 let resolver = WasiP3HttpResolver::new()
     .with_user_agent("my-app/1.0")
-    .with_max_redirects(5);
+    .with_max_redirects(5)
+    .with_timeout(Duration::from_secs(10))
+    .with_max_body_size(8 * 1024 * 1024)
+    .with_url_filter(|url| {
+        url.scheme() == "https" && url.host_str() == Some("images.example.com")
+    });
 ```
 
 ## License
