@@ -87,7 +87,14 @@ cargo build --target wasm32-wasip2 --release
 wasmtime run -S p3 -S http -W component-model-async target/wasm32-wasip2/release/your_crate.wasm
 ```
 
-Limitations: redirects (3xx) are not followed, and no `User-Agent` header is sent.
+Redirects are followed (up to 10 by default) and a `User-Agent` of
+`usvg-remote-resolvers/<version>` is sent. Both can be configured:
+
+```rust
+let resolver = WasiP3HttpResolver::new()
+    .with_user_agent("my-app/1.0")
+    .with_max_redirects(5);
+```
 
 ## License
 
