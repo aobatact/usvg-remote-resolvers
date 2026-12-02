@@ -65,10 +65,7 @@ pub trait HrefStringResolver<'a>: Send + Sync {
                 }
                 result
             } else {
-                crate::utils::log_warn!(
-                    "image href '{}' is not a target for this resolver",
-                    href
-                );
+                crate::utils::log_warn!("image href '{}' is not a target for this resolver", href);
                 None
             }
         })
@@ -330,17 +327,15 @@ mod tests {
 
     #[test]
     fn file_resolver_allowed_dirs() {
-        let test_data_dir = std::path::Path::new("./test_data")
-            .canonicalize()
-            .unwrap();
+        let test_data_dir = std::path::Path::new("./test_data").canonicalize().unwrap();
         let abs_path = std::path::Path::new("./test_data/gray.png")
             .canonicalize()
             .unwrap();
         let file_url = format!("file://{}", abs_path.display());
 
         // Allowed dir includes test_data -> should resolve
-        let resolver =
-            FileResolver::with_allowed_dirs(vec![test_data_dir.clone()]).with_fallback(DefaultResolver);
+        let resolver = FileResolver::with_allowed_dirs(vec![test_data_dir.clone()])
+            .with_fallback(DefaultResolver);
         let mut options = Options::default();
         resolver.set_into_options(&mut options);
 
@@ -370,8 +365,8 @@ mod tests {
         let file_url = format!("file://{}", abs_path.display());
 
         // Allowed dir is /tmp -> test_data path should be blocked
-        let resolver =
-            FileResolver::with_allowed_dirs(vec![PathBuf::from("/tmp")]).with_fallback(DefaultResolver);
+        let resolver = FileResolver::with_allowed_dirs(vec![PathBuf::from("/tmp")])
+            .with_fallback(DefaultResolver);
         let mut options = Options::default();
         resolver.set_into_options(&mut options);
 

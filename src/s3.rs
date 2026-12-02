@@ -124,7 +124,10 @@ impl S3Resolver {
 
     /// Add caching to this resolver using the given cache store.
     pub fn with_cache<C: S3CacheStore>(self, cache: C) -> CachedS3Resolver<C> {
-        CachedS3Resolver { client: self.client, cache }
+        CachedS3Resolver {
+            client: self.client,
+            cache,
+        }
     }
 }
 
@@ -166,10 +169,7 @@ impl<C: S3CacheStore> HrefStringResolver<'_> for CachedS3Resolver<C> {
         let cached = self.cache.get(href);
 
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            crate::utils::log_warn!(
-                "no tokio runtime found; cannot resolve '{}'",
-                href
-            );
+            crate::utils::log_warn!("no tokio runtime found; cannot resolve '{}'", href);
             return None;
         };
 
@@ -234,11 +234,7 @@ impl<C: S3CacheStore> HrefStringResolver<'_> for CachedS3Resolver<C> {
                             )?;
                             Some((image_type, cached.body))
                         } else {
-                            crate::utils::log_warn!(
-                                "S3 request failed for '{}': {}",
-                                href,
-                                err
-                            );
+                            crate::utils::log_warn!("S3 request failed for '{}': {}", href, err);
                             None
                         }
                     }
