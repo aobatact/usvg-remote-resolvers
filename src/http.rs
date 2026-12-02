@@ -395,33 +395,11 @@ mod async_impl {
             });
         }
     }
-
-    /// Run `future` to completion from synchronous code inside a
-    /// multi-threaded tokio runtime.
-    ///
-    /// Returns `None` (with a warning) instead of panicking when there is no
-    /// runtime or the runtime is not multi-threaded, since
-    /// [`tokio::task::block_in_place`] is only allowed there.
-    pub(crate) fn block_on<F: Future>(future: F) -> Option<F::Output> {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            crate::utils::log_warn!("no tokio runtime found; cannot fetch remote resources");
-            return None;
-        };
-        if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
-            crate::utils::log_warn!(
-                "cannot fetch remote resources from a {:?} tokio runtime; \
-                 use a multi-threaded runtime",
-                handle.runtime_flavor()
-            );
-            return None;
-        }
-        Some(tokio::task::block_in_place(|| handle.block_on(future)))
-    }
 }
 #[cfg(any(feature = "reqwest", feature = "reqwest_http_cache"))]
 pub use async_impl::client_builder;
 #[cfg(any(feature = "reqwest", feature = "reqwest_http_cache"))]
-pub(crate) use async_impl::{block_on, default_client, fetch};
+pub(crate) use async_impl::{default_client, fetch};
 
 #[cfg(feature = "reqwest_blocking")]
 mod blocking_impl {
