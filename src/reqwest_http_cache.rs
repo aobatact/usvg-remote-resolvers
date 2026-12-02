@@ -118,7 +118,7 @@ impl HrefStringResolver<'_> for HttpCacheReqwestResolver {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
     use http_cache_reqwest::{Cache, CacheMode, HttpCache, HttpCacheOptions};

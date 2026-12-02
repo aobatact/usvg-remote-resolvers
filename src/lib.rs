@@ -2,7 +2,9 @@
 //!
 //! # Example
 //!
-//! ```rust
+//! ```no_run
+//! # #[cfg(all(feature = "reqwest_blocking", not(target_family = "wasm")))]
+//! # {
 //! use usvg::Options;
 //! use usvg_remote_resolvers::{HrefStringResolver, reqwest_blocking::BlockingReqwestResolver};
 //!
@@ -23,12 +25,15 @@
 //!     resvg::tiny_skia::Transform::identity(),
 //!     &mut pixmap.as_mut(),
 //! );
+//! # }
 //! ```
 //!
 //! # Feature Flags
 //!
 //! - `reqwest`: Enable the `reqwest` resolver.
 //! - `reqwest_blocking`: Enable the `reqwest_blocking` resolver.
+//! - `wasip3`: Enable the [`wasip3::WasiP3HttpResolver`], which fetches images through the
+//!   WASIp3 `wasi:http/client` interface (for `wasm32-wasip2` components).
 //!
 use std::path::PathBuf;
 
@@ -43,6 +48,8 @@ pub mod reqwest_http_cache;
 #[cfg(feature = "s3")]
 pub mod s3;
 mod utils;
+#[cfg(feature = "wasip3")]
+pub mod wasip3;
 
 /// HrefStringResolver is a trait that is used to resolve the `href` attribute of the `<image>` tag.
 /// It will be converted to [`ImageHrefResolver`](`usvg::ImageHrefResolver`) to be set in the [`Options`](`usvg::Options`).
@@ -74,9 +81,9 @@ pub trait HrefStringResolver<'a>: Send + Sync {
     ///
     /// ```
     /// use usvg::Options;
-    /// use usvg_remote_resolvers::{HrefStringResolver, reqwest_blocking::BlockingReqwestResolver};
+    /// use usvg_remote_resolvers::{DefaultResolver, HrefStringResolver};
     ///
-    /// let resolver = BlockingReqwestResolver::default();
+    /// let resolver = DefaultResolver;
     /// let mut options = Options::default();
     /// resolver.set_into_options(&mut options);
     /// ```
@@ -246,7 +253,7 @@ impl<T, U, V> From<(T, U, V)> for FallbackResolver<T, FallbackResolver<U, V>> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
     #[test]

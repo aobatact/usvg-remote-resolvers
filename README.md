@@ -39,6 +39,24 @@ let tree = usvg::Tree::from_str(
 .unwrap();
 ```
 
+### WebAssembly (WASIp3)
+
+Enable the `wasip3` feature to fetch images via the host's `wasi:http/client@0.3.0`
+interface when building a component for `wasm32-wasip2`:
+
+```toml
+[dependencies]
+usvg-remote-resolvers = { version = "0.2", default-features = false, features = ["wasip3"] }
+```
+
+```rust
+use usvg_remote_resolvers::{HrefStringResolver, wasip3::WasiP3HttpResolver};
+let mut options = usvg::Options::default();
+WasiP3HttpResolver::new().set_into_options(&mut options);
+```
+
+The host must provide the (draft) WASIp3 `wasi:http` interface.
+
 ## License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
