@@ -10,16 +10,6 @@ macro_rules! log_warn {
 }
 pub(crate) use log_warn;
 
-/// Check if the `href` is a remote URL (http or https).
-#[cfg(any(
-    feature = "reqwest",
-    feature = "reqwest_blocking",
-    feature = "reqwest_http_cache"
-))]
-pub fn is_remote_url(href: &str) -> bool {
-    href.starts_with("https://") || href.starts_with("http://")
-}
-
 /// Read the `Content-Type` header as an owned string.
 #[cfg(any(
     feature = "reqwest",
@@ -53,20 +43,44 @@ impl ImageKindTypes {
     /// The `content_type` is checked first. If it is `None` or not recognized,
     /// the file extension of the `href` is used as a fallback.
     pub fn get_image_type(content_type: Option<&str>, href: &str) -> Option<Self> {
-        let kind = match content_type.unwrap_or_default() {
-            "image/png" => Self::Png,
-            "image/jpeg" => Self::Jpeg,
-            "image/webp" => Self::Webp,
-            "image/gif" => Self::Gif,
-            "image/svg+xml" => Self::Svg,
-            _ => match href.rsplit_once('.')?.1 {
-                "png" => Self::Png,
-                "jpg" | "jpeg" => Self::Jpeg,
-                "webp" => Self::Webp,
-                "gif" => Self::Gif,
-                "svg" => Self::Svg,
-                _ => return None,
-            },
+        content_type
+            .and_then(Self::from_content_type)
+            .or_else(|| Self::from_extension(href))
+    }
+
+    /// Detect the image type from a `Content-Type` value, ignoring parameters
+    /// (e.g. `; charset=utf-8`) and case.
+    fn from_content_type(content_type: &str) -> Option<Self> {
+        let essence = content_type.split(';').next().unwrap_or_default().trim();
+        let kind = if essence.eq_ignore_ascii_case("image/png") {
+            Self::Png
+        } else if essence.eq_ignore_ascii_case("image/jpeg") {
+            Self::Jpeg
+        } else if essence.eq_ignore_ascii_case("image/webp") {
+            Self::Webp
+        } else if essence.eq_ignore_ascii_case("image/gif") {
+            Self::Gif
+        } else if essence.eq_ignore_ascii_case("image/svg+xml") {
+            Self::Svg
+        } else {
+            return None;
+        };
+        Some(kind)
+    }
+
+    /// Detect the image type from the file extension of the last path segment
+    /// of `href`, ignoring any query or fragment and case.
+    fn from_extension(href: &str) -> Option<Self> {
+        let path = href.split(['?', '#']).next().unwrap_or_default();
+        let file_name = path.rsplit('/').next().unwrap_or_default();
+        let ext = file_name.rsplit_once('.')?.1.to_ascii_lowercase();
+        let kind = match ext.as_str() {
+            "png" => Self::Png,
+            "jpg" | "jpeg" => Self::Jpeg,
+            "webp" => Self::Webp,
+            "gif" => Self::Gif,
+            "svg" => Self::Svg,
+            _ => return None,
         };
         Some(kind)
     }
@@ -91,5 +105,40 @@ impl ImageKindTypes {
             }
         };
         Some(ik)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ImageKindTypes as T;
+
+    fn kind(ct: Option<&str>, href: &str) -> Option<&'static str> {
+        T::get_image_type(ct, href).map(|k| match k {
+            T::Png => "png",
+            T::Jpeg => "jpeg",
+            T::Gif => "gif",
+            T::Webp => "webp",
+            T::Svg => "svg",
+        })
+    }
+
+    #[test]
+    fn content_type_ignores_parameters_and_case() {
+        assert_eq!(kind(Some("image/svg+xml; charset=utf-8"), "x"), Some("svg"));
+        assert_eq!(kind(Some("Image/PNG"), "x"), Some("png"));
+        assert_eq!(kind(Some(" image/jpeg ;q=1"), "x"), Some("jpeg"));
+    }
+
+    #[test]
+    fn extension_fallback() {
+        assert_eq!(kind(None, "https://cdn/x.svg?v=2"), Some("svg"));
+        assert_eq!(kind(None, "https://cdn/x.PNG#frag"), Some("png"));
+        assert_eq!(
+            kind(Some("application/octet-stream"), "/a/b.jpg"),
+            Some("jpeg")
+        );
+        assert_eq!(kind(None, "https://example.com"), None);
+        assert_eq!(kind(None, "https://cdn.example/a.b/file"), None);
+        assert_eq!(kind(None, "https://cdn/x?name=y.png"), None);
     }
 }

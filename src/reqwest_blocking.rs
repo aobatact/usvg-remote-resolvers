@@ -1,70 +1,75 @@
 use super::HrefStringResolver;
+use crate::http::HttpOptions;
 
 /// Blocking Reqwest resolver.
 ///
 /// This resolver uses `reqwest::blocking::Client` to fetch images.
 /// Cannot be used inside async context.
 /// If you want to use it inside async context, use [`ReqwestResolver`](`crate::reqwest::ReqwestResolver`) instead.
-#[derive(Debug, Default, Clone)]
+///
+/// Fetches are limited by [`HttpOptions`] (body size, timeout, redirects and
+/// an optional URL filter). The [`Default`] resolver uses a client built with
+/// [`blocking_client_builder`](crate::http::blocking_client_builder), which
+/// leaves redirects to the resolver so that every hop is checked.
+#[derive(Debug, Clone)]
 pub struct BlockingReqwestResolver {
     client: reqwest::blocking::Client,
+    options: HttpOptions,
+}
+
+impl Default for BlockingReqwestResolver {
+    fn default() -> Self {
+        Self::new(crate::http::default_blocking_client())
+    }
 }
 
 impl BlockingReqwestResolver {
-    /// Create a new `BlockingReqwestResolver` with the given [`Client`](`reqwest::blocking::Client`).
+    /// Create a new `BlockingReqwestResolver` with the given [`Client`](`reqwest::blocking::Client`)
+    /// and the default [`HttpOptions`].
     pub fn new(client: reqwest::blocking::Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            options: HttpOptions::default(),
+        }
+    }
+
+    /// Replace the [`HttpOptions`] applied to each fetch.
+    pub fn with_options(mut self, options: HttpOptions) -> Self {
+        self.options = options;
+        self
     }
 
     /// Get the underlying [`Client`](`reqwest::blocking::Client`) of this resolver.
     pub fn client(&self) -> &reqwest::blocking::Client {
         &self.client
     }
+
+    /// Get the [`HttpOptions`] applied to each fetch.
+    pub fn options(&self) -> &HttpOptions {
+        &self.options
+    }
 }
 
 impl From<reqwest::blocking::Client> for BlockingReqwestResolver {
     fn from(client: reqwest::blocking::Client) -> Self {
-        Self { client }
+        Self::new(client)
     }
 }
 
 impl crate::HrefFetcher for BlockingReqwestResolver {
     fn fetch(&self, href: &str) -> Option<crate::FetchedResource> {
-        if !crate::utils::is_remote_url(href) {
-            return None;
-        }
-        let resp = match self.client.get(href).send() {
-            Ok(resp) => resp,
-            Err(e) => {
-                crate::utils::log_warn!("failed to fetch '{}': {}", href, e);
-                return None;
-            }
-        };
-        if !resp.status().is_success() {
-            crate::utils::log_warn!("failed to fetch '{}': status {}", href, resp.status());
-            return None;
-        }
-        let content_type = crate::utils::content_type_of(resp.headers());
-        match resp.bytes() {
-            Ok(b) => Some(crate::FetchedResource {
-                content_type,
-                body: std::sync::Arc::new(b.to_vec()),
-            }),
-            Err(e) => {
-                crate::utils::log_warn!("failed to read response body for '{}': {}", href, e);
-                None
-            }
-        }
+        let url = crate::http::parse_target(href)?;
+        crate::http::fetch_blocking(&self.options, &self.client, url).map(|f| f.resource)
     }
 }
 
 impl HrefStringResolver<'_> for BlockingReqwestResolver {
     fn is_target(&self, href: &str) -> bool {
-        crate::utils::is_remote_url(href)
+        crate::http::is_target(href)
     }
     fn get_image_kind(&self, href: &str, options: &usvg::Options) -> Option<usvg::ImageKind> {
-        let fetched = crate::HrefFetcher::fetch(self, href)?;
-        crate::fetched_into_image_kind(href, fetched, options)
+        let url = crate::http::parse_target(href)?;
+        crate::http::fetch_blocking(&self.options, &self.client, url)?.into_image_kind(options)
     }
 }
 
@@ -145,5 +150,96 @@ mod tests {
             .is_none());
         // 対象外のスキーム
         assert!(resolver.fetch("s3://bucket/key").is_none());
+    }
+
+    #[test]
+    fn url_filter_applies_to_redirect_targets() {
+        use crate::HrefFetcher;
+        let mut s = mockito::Server::new();
+        s.mock("GET", "/ok.png")
+            .with_status(200)
+            .with_body(b"ok")
+            .create();
+        s.mock("GET", "/to-blocked")
+            .with_status(301)
+            .with_header("location", "/blocked/secret")
+            .create();
+        let blocked = s
+            .mock("GET", "/blocked/secret")
+            .with_status(200)
+            .with_body(b"secret")
+            .expect(0)
+            .create();
+
+        let resolver = BlockingReqwestResolver::default().with_options(
+            HttpOptions::new().with_url_filter(|url| !url.path().starts_with("/blocked")),
+        );
+        assert!(resolver.fetch(&format!("{}/ok.png", s.url())).is_some());
+        assert!(resolver.fetch(&format!("{}/to-blocked", s.url())).is_none());
+        assert!(resolver
+            .fetch(&format!("{}/blocked/secret", s.url()))
+            .is_none());
+        blocked.assert();
+    }
+
+    #[test]
+    fn too_many_redirects() {
+        use crate::HrefFetcher;
+        let mut s = mockito::Server::new();
+        s.mock("GET", "/loop")
+            .with_status(302)
+            .with_header("location", "/loop")
+            .expect(3)
+            .create();
+        let resolver = BlockingReqwestResolver::default()
+            .with_options(HttpOptions::new().with_max_redirects(2));
+        assert!(resolver.fetch(&format!("{}/loop", s.url())).is_none());
+    }
+
+    #[test]
+    fn scheme_is_case_insensitive() {
+        use crate::HrefFetcher;
+        let mut s = mockito::Server::new();
+        s.mock("GET", "/a.png")
+            .with_status(200)
+            .with_body(b"a")
+            .create();
+        let resolver = BlockingReqwestResolver::default();
+        let href = format!("{}/a.png", s.url()).replacen("http://", "HTTP://", 1);
+        assert!(resolver.is_target(&href));
+        assert!(resolver.fetch(&href).is_some());
+    }
+
+    #[test]
+    fn content_type_with_parameters() {
+        let mut s = mockito::Server::new();
+        s.mock("GET", "/img")
+            .with_status(200)
+            .with_header("content-type", "Image/PNG; charset=binary")
+            .with_body(include_bytes!("../test_data/gray.png"))
+            .create();
+        let resolver = BlockingReqwestResolver::default();
+        assert!(matches!(
+            resolver.get_image_kind(&format!("{}/img", s.url()), &usvg::Options::default()),
+            Some(usvg::ImageKind::PNG(_))
+        ));
+    }
+
+    #[test]
+    fn timeout() {
+        use crate::HrefFetcher;
+        let mut s = mockito::Server::new();
+        s.mock("GET", "/slow")
+            .with_status(200)
+            .with_chunked_body(|w| {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                w.write_all(b"late")
+            })
+            .create();
+        let resolver = BlockingReqwestResolver::default()
+            .with_options(HttpOptions::new().with_timeout(std::time::Duration::from_millis(200)));
+        let start = std::time::Instant::now();
+        assert!(resolver.fetch(&format!("{}/slow", s.url())).is_none());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }
