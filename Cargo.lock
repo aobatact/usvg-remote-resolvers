@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "usvg-remote-resolvers"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aws-sdk-s3",
  "http-cache-reqwest",
