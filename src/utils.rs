@@ -11,6 +11,11 @@ macro_rules! log_warn {
 pub(crate) use log_warn;
 
 /// Check if the `href` is a remote URL (http or https).
+#[cfg(any(
+    feature = "reqwest",
+    feature = "reqwest_blocking",
+    feature = "reqwest_http_cache"
+))]
 pub fn is_remote_url(href: &str) -> bool {
     href.starts_with("https://") || href.starts_with("http://")
 }
