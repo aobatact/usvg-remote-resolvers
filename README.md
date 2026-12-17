@@ -19,7 +19,16 @@ Add the following to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-usvg-remote-resolvers = "0.1"
+usvg-remote-resolvers = "0.3"
+```
+
+The default features enable the blocking reqwest resolver with rustls as the TLS
+backend. The reqwest-based resolvers need a TLS feature to fetch `https://` URLs:
+with `default-features = false`, enable `rustls-tls` or `native-tls` as well.
+
+```toml
+[dependencies]
+usvg-remote-resolvers = { version = "0.3", default-features = false, features = ["reqwest", "rustls-tls"] }
 ```
 
 ## Usage
