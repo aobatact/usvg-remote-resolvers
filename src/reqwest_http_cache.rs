@@ -45,18 +45,22 @@ impl HttpCacheReqwestResolver {
     }
 
     fn fetch_url(&self, url: url::Url) -> Option<crate::http::Fetched> {
-        crate::utils::block_on(crate::http::fetch(&self.options, url, |url, timeout| {
-            let mut request = self.client.get(url);
-            if let Some(timeout) = timeout {
-                request = request.timeout(timeout);
-            }
-            async move {
-                request.send().await.map_err(|e| match e {
-                    reqwest_middleware::Error::Reqwest(e) => crate::http::display_error(e),
-                    e => e.to_string(),
-                })
-            }
-        }))?
+        crate::utils::block_on(crate::http::fetch(
+            &self.options,
+            url,
+            |url, timeout, headers| {
+                let mut request = self.client.get(url).headers(headers);
+                if let Some(timeout) = timeout {
+                    request = request.timeout(timeout);
+                }
+                async move {
+                    request.send().await.map_err(|e| match e {
+                        reqwest_middleware::Error::Reqwest(e) => crate::http::display_error(e),
+                        e => e.to_string(),
+                    })
+                }
+            },
+        ))?
     }
 
     /// Create a new `HttpCacheReqwestResolver` from cache configuration.

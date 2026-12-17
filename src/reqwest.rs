@@ -52,13 +52,17 @@ impl ReqwestResolver {
     }
 
     fn fetch_url(&self, url: url::Url) -> Option<crate::http::Fetched> {
-        crate::utils::block_on(crate::http::fetch(&self.options, url, |url, timeout| {
-            let mut request = self.client.get(url);
-            if let Some(timeout) = timeout {
-                request = request.timeout(timeout);
-            }
-            async move { request.send().await.map_err(crate::http::display_error) }
-        }))?
+        crate::utils::block_on(crate::http::fetch(
+            &self.options,
+            url,
+            |url, timeout, headers| {
+                let mut request = self.client.get(url).headers(headers);
+                if let Some(timeout) = timeout {
+                    request = request.timeout(timeout);
+                }
+                async move { request.send().await.map_err(crate::http::display_error) }
+            },
+        ))?
     }
 }
 
@@ -224,5 +228,37 @@ mod tests {
         let no_redirects =
             ReqwestResolver::default().with_options(HttpOptions::new().with_max_redirects(0));
         assert!(no_redirects.get_image_kind(&href, &options).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sensitive_headers_are_not_sent_across_origins() {
+        use crate::HrefFetcher;
+        use mockito::Matcher;
+        use reqwest::header::{HeaderValue, AUTHORIZATION};
+
+        let mut origin = mockito::Server::new_async().await;
+        let mut other = mockito::Server::new_async().await;
+        let cross = origin
+            .mock("GET", "/cross")
+            .match_header("authorization", "Bearer T")
+            .with_status(302)
+            .with_header("location", &format!("{}/b.png", other.url()))
+            .expect(1)
+            .create();
+        let b = other
+            .mock("GET", "/b.png")
+            .match_header("authorization", Matcher::Missing)
+            .with_status(200)
+            .with_body(b"b")
+            .expect(1)
+            .create();
+
+        let resolver = ReqwestResolver::default().with_options(
+            HttpOptions::new()
+                .with_sensitive_header(AUTHORIZATION, HeaderValue::from_static("Bearer T")),
+        );
+        assert!(resolver.fetch(&format!("{}/cross", origin.url())).is_some());
+        cross.assert();
+        b.assert();
     }
 }
