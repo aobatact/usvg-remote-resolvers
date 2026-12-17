@@ -421,7 +421,7 @@ impl<C: S3CacheStore> crate::HrefFetcher for CachedS3Resolver<C> {
     fn fetch(&self, href: &str) -> Option<crate::FetchedResource> {
         let Some(loc) = parse_s3_url(href) else {
             if has_s3_scheme(href) {
-                crate::utils::log_warn!("invalid S3 URL: '{}'", href);
+                crate::utils::log_warn!("invalid S3 URL: '{}'", crate::utils::RedactedHref(href));
             }
             return None;
         };

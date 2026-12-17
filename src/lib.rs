@@ -138,11 +138,17 @@ pub trait HrefStringResolver<'a>: Send + Sync {
             if self.is_target(href) {
                 let result = self.get_image_kind(href, options);
                 if result.is_none() {
-                    crate::utils::log_warn!("failed to resolve image href: '{}'", href);
+                    crate::utils::log_warn!(
+                        "failed to resolve image href: '{}'",
+                        crate::utils::RedactedHref(href)
+                    );
                 }
                 result
             } else {
-                crate::utils::log_warn!("image href '{}' is not a target for this resolver", href);
+                crate::utils::log_warn!(
+                    "image href '{}' is not a target for this resolver",
+                    crate::utils::RedactedHref(href)
+                );
                 None
             }
         })
