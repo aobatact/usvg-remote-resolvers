@@ -4,10 +4,21 @@
 //! request duration, the redirects it follows and which URLs it may request.
 //! The defaults are meant for SVGs from untrusted sources, except that any
 //! host is allowed; restrict hosts with [`HttpOptions::with_url_filter`].
+//!
+//! # Credentials
+//!
+//! Do not put credentials (`Authorization`, `Cookie`, API keys, ...) in the
+//! client's default headers, e.g. with
+//! [`reqwest::ClientBuilder::default_headers`]: reqwest adds default headers
+//! to every request, so they are also sent to every host a redirect points
+//! to. Use [`HttpOptions::with_sensitive_header`] instead, which only sends
+//! the header to the origin of the requested URL.
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
+
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 /// The URL type passed to [`HttpOptions::with_url_filter`] filters.
 pub use url::Url;
@@ -42,6 +53,12 @@ type UrlFilter = dyn Fn(&Url) -> bool + Send + Sync;
 /// If the client follows redirects itself, only the final URL is checked
 /// (after the request has been sent, but before the body is used).
 ///
+/// Headers added with [`with_sensitive_header`](Self::with_sensitive_header)
+/// are sent only while the requests stay on the origin (scheme, host and
+/// port) of the requested URL. Once a redirect leaves that origin they are no
+/// longer sent, even if a later redirect comes back. The client's default
+/// headers cannot be removed per request and are sent on every hop.
+///
 /// ```
 /// use usvg_remote_resolvers::http::HttpOptions;
 ///
@@ -58,6 +75,7 @@ pub struct HttpOptions {
     max_redirects: usize,
     allow_https_to_http: bool,
     url_filter: Option<Arc<UrlFilter>>,
+    sensitive_headers: HeaderMap,
 }
 
 impl Default for HttpOptions {
@@ -68,6 +86,7 @@ impl Default for HttpOptions {
             max_redirects: DEFAULT_MAX_REDIRECTS,
             allow_https_to_http: false,
             url_filter: None,
+            sensitive_headers: HeaderMap::new(),
         }
     }
 }
@@ -80,6 +99,10 @@ impl fmt::Debug for HttpOptions {
             .field("max_redirects", &self.max_redirects)
             .field("allow_https_to_http", &self.allow_https_to_http)
             .field("url_filter", &self.url_filter.as_ref().map(|_| ".."))
+            .field(
+                "sensitive_headers",
+                &self.sensitive_headers.keys().collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -139,6 +162,32 @@ impl HttpOptions {
     {
         self.url_filter = Some(Arc::new(filter));
         self
+    }
+
+    /// Add a header that carries credentials, such as `Authorization`.
+    ///
+    /// The header is sent only to the origin (scheme, host and port) of the
+    /// requested URL, including same-origin redirects. It is dropped as soon
+    /// as a redirect leaves that origin, like reqwest does for its own
+    /// redirects. The value is marked as sensitive so that it is not shown
+    /// in `Debug` output.
+    ///
+    /// ```
+    /// use usvg_remote_resolvers::http::HttpOptions;
+    /// use reqwest::header::{HeaderValue, AUTHORIZATION};
+    ///
+    /// let options = HttpOptions::new()
+    ///     .with_sensitive_header(AUTHORIZATION, HeaderValue::from_static("Bearer token"));
+    /// ```
+    pub fn with_sensitive_header(mut self, name: HeaderName, mut value: HeaderValue) -> Self {
+        value.set_sensitive(true);
+        self.sensitive_headers.append(name, value);
+        self
+    }
+
+    /// The headers added with [`with_sensitive_header`](Self::with_sensitive_header).
+    pub fn sensitive_headers(&self) -> &HeaderMap {
+        &self.sensitive_headers
     }
 
     /// The maximum accepted response body size in bytes.
@@ -263,6 +312,34 @@ impl HttpOptions {
     }
 }
 
+/// Decides which of the [`HttpOptions::sensitive_headers`] each hop gets.
+struct SensitiveHeaders<'a> {
+    headers: &'a HeaderMap,
+    origin: url::Origin,
+    on_origin: bool,
+}
+
+impl<'a> SensitiveHeaders<'a> {
+    fn new(options: &'a HttpOptions, requested: &Url) -> Self {
+        Self {
+            headers: &options.sensitive_headers,
+            origin: requested.origin(),
+            on_origin: true,
+        }
+    }
+
+    /// The headers to send with the request for `url`. Once a hop has left
+    /// the origin of the requested URL, no headers are sent any more.
+    fn for_hop(&mut self, url: &Url) -> HeaderMap {
+        self.on_origin &= url.origin() == self.origin;
+        if self.on_origin {
+            self.headers.clone()
+        } else {
+            HeaderMap::new()
+        }
+    }
+}
+
 /// Result of a single request.
 enum Step {
     /// The response body should be read; carries the URL that served it.
@@ -316,6 +393,9 @@ mod async_impl {
 
     /// A [`reqwest::ClientBuilder`] that does not follow redirects, so that
     /// [`HttpOptions`] can check every hop. Used by the `Default` resolvers.
+    ///
+    /// Default headers set on this builder are sent on every hop, including
+    /// redirects to other hosts; see [the module docs](super#credentials).
     pub fn client_builder() -> reqwest::ClientBuilder {
         reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
     }
@@ -328,21 +408,23 @@ mod async_impl {
 
     /// Fetch `url`, following redirects according to `options`.
     ///
-    /// `send` performs a single GET request (with the given timeout) and
-    /// returns the response or a displayable error.
+    /// `send` performs a single GET request (with the given timeout and
+    /// extra headers) and returns the response or a displayable error.
     pub(crate) async fn fetch<F, Fut>(options: &HttpOptions, url: Url, send: F) -> Option<Fetched>
     where
-        F: Fn(Url, Option<Duration>) -> Fut,
+        F: Fn(Url, Option<Duration>, HeaderMap) -> Fut,
         Fut: Future<Output = Result<reqwest::Response, String>>,
     {
         let requested = url.clone();
+        let mut sensitive = SensitiveHeaders::new(options, &requested);
         let mut url = url;
         let mut redirects = 0;
         loop {
             if !options.permits(&url) {
                 return None;
             }
-            let mut resp = match send(url.clone(), options.timeout).await {
+            let headers = sensitive.for_hop(&url);
+            let mut resp = match send(url.clone(), options.timeout, headers).await {
                 Ok(resp) => resp,
                 Err(e) => {
                     crate::utils::log_warn!("failed to fetch '{}': {}", Redacted(&url), e);
@@ -409,6 +491,9 @@ mod blocking_impl {
     /// A [`reqwest::blocking::ClientBuilder`] that does not follow redirects,
     /// so that [`HttpOptions`] can check every hop. Used by the `Default`
     /// blocking resolver.
+    ///
+    /// Default headers set on this builder are sent on every hop, including
+    /// redirects to other hosts; see [the module docs](super#credentials).
     pub fn blocking_client_builder() -> reqwest::blocking::ClientBuilder {
         reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none())
     }
@@ -426,13 +511,15 @@ mod blocking_impl {
         url: Url,
     ) -> Option<Fetched> {
         let requested = url.clone();
+        let mut sensitive = SensitiveHeaders::new(options, &requested);
         let mut url = url;
         let mut redirects = 0;
         loop {
             if !options.permits(&url) {
                 return None;
             }
-            let mut request = client.get(url.clone());
+            let headers = sensitive.for_hop(&url);
+            let mut request = client.get(url.clone()).headers(headers);
             if let Some(timeout) = options.timeout {
                 request = request.timeout(timeout);
             }

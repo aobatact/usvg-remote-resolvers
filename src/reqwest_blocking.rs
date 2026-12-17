@@ -242,4 +242,61 @@ mod tests {
         assert!(resolver.fetch(&format!("{}/slow", s.url())).is_none());
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
+
+    #[test]
+    fn sensitive_headers_are_not_sent_across_origins() {
+        use crate::HrefFetcher;
+        use mockito::Matcher;
+        use reqwest::header::{HeaderValue, AUTHORIZATION};
+
+        let mut origin = mockito::Server::new();
+        let mut other = mockito::Server::new();
+        // Same-origin redirect keeps the header.
+        let same = origin
+            .mock("GET", "/same")
+            .match_header("authorization", "Bearer T")
+            .with_status(302)
+            .with_header("location", "/a.png")
+            .expect(1)
+            .create();
+        let a = origin
+            .mock("GET", "/a.png")
+            .match_header("authorization", "Bearer T")
+            .with_status(200)
+            .with_body(b"a")
+            .expect(1)
+            .create();
+        // Cross-origin redirect drops it, also when redirected back.
+        let cross = origin
+            .mock("GET", "/cross")
+            .match_header("authorization", "Bearer T")
+            .with_status(302)
+            .with_header("location", &format!("{}/b", other.url()))
+            .expect(1)
+            .create();
+        let b = other
+            .mock("GET", "/b")
+            .match_header("authorization", Matcher::Missing)
+            .with_status(302)
+            .with_header("location", &format!("{}/back.png", origin.url()))
+            .expect(1)
+            .create();
+        let back = origin
+            .mock("GET", "/back.png")
+            .match_header("authorization", Matcher::Missing)
+            .with_status(200)
+            .with_body(b"back")
+            .expect(1)
+            .create();
+
+        let resolver = BlockingReqwestResolver::default().with_options(
+            HttpOptions::new()
+                .with_sensitive_header(AUTHORIZATION, HeaderValue::from_static("Bearer T")),
+        );
+        assert!(resolver.fetch(&format!("{}/same", origin.url())).is_some());
+        assert!(resolver.fetch(&format!("{}/cross", origin.url())).is_some());
+        for m in [same, a, cross, b, back] {
+            m.assert();
+        }
+    }
 }
