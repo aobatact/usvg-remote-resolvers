@@ -3007,7 +3007,9 @@ dependencies = [
 name = "usvg-remote-resolvers"
 version = "0.3.1"
 dependencies = [
+ "async-trait",
  "aws-sdk-s3",
+ "http",
  "http-cache-reqwest",
  "log",
  "mockito",
