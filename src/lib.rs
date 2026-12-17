@@ -42,7 +42,7 @@
 //! without interpreting it as an image. This is useful for loading other resources such as
 //! fonts with the same transport (and cache) as images.
 //!
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use usvg::{ImageHrefStringResolverFn, ImageKind, Options};
@@ -198,6 +198,15 @@ impl<'a> HrefStringResolver<'a> for DefaultResolver {
 /// Optionally restricts access to specific directories via [`allowed_dirs`](`FileResolver::allowed_dirs`).
 /// When set, only paths that fall under one of the allowed directories (after canonicalization) will be resolved.
 /// If no allowed directories are set, all `file://` paths are accepted.
+///
+/// Relative paths (`file://images/a.png`) are resolved like usvg does: against
+/// [`Options::resources_dir`](usvg::Options::resources_dir) when resolving images, and against the
+/// current directory in [`HrefFetcher::fetch`], which has no options. The checked, canonical
+/// path is the one that is read.
+///
+/// `allowed_dirs` guards against SVGs that reference files outside the allowed directories. It
+/// does not protect against someone who can modify the allowed directories while they are read
+/// (e.g. by swapping a checked file for a symlink).
 #[derive(Debug, Default, Clone)]
 pub struct FileResolver {
     /// List of directories that are allowed to be accessed.
@@ -220,17 +229,47 @@ impl FileResolver {
         href.strip_prefix("file://")
     }
 
-    fn is_path_allowed(&self, path: &str) -> bool {
+    /// Check `path` against [`allowed_dirs`](Self::allowed_dirs) and return the path to read.
+    ///
+    /// With no allowed directories, `path` is returned unchanged. Otherwise the canonical path
+    /// is checked and returned, so that the path that is read is the one that was checked.
+    fn checked_path(&self, path: &Path) -> Option<PathBuf> {
         if self.allowed_dirs.is_empty() {
-            return true;
+            return Some(path.to_path_buf());
         }
-        let Ok(canonical) = std::path::Path::new(path).canonicalize() else {
-            return false;
+        let Ok(canonical) = path.canonicalize() else {
+            crate::utils::log_warn!("cannot resolve file path '{}'", path.display());
+            return None;
         };
-        self.allowed_dirs.iter().any(|dir| {
+        let allowed = self.allowed_dirs.iter().any(|dir| {
             dir.canonicalize()
                 .is_ok_and(|allowed| canonical.starts_with(&allowed))
-        })
+        });
+        if !allowed {
+            crate::utils::log_warn!(
+                "file path '{}' is not in the allowed directories",
+                path.display()
+            );
+            return None;
+        }
+        Some(canonical)
+    }
+
+    /// The path to hand to usvg's default resolver for the `file://` `href`, if it is allowed.
+    fn image_path(&self, href: &str, options: &Options) -> Option<String> {
+        let path = Self::strip_file_scheme(href)?;
+        if self.allowed_dirs.is_empty() {
+            // usvg resolves it against `resources_dir` itself.
+            return Some(path.to_string());
+        }
+        // Resolve the path the way usvg will, so that the checked file is the one that is read.
+        // The result is absolute, so usvg does not join it with `resources_dir` again.
+        let checked = self.checked_path(&options.get_abs_path(Path::new(path)))?;
+        let Some(checked) = checked.to_str() else {
+            crate::utils::log_warn!("file path '{}' is not valid UTF-8", checked.display());
+            return None;
+        };
+        Some(checked.to_string())
     }
 }
 
@@ -239,38 +278,28 @@ impl<'a> HrefStringResolver<'a> for FileResolver {
         Self::strip_file_scheme(href).is_some()
     }
     fn get_image_kind(&self, href: &str, options: &Options) -> Option<ImageKind> {
-        let path = Self::strip_file_scheme(href)?;
-        if !self.is_path_allowed(path) {
-            return None;
-        }
-        usvg::ImageHrefResolver::default_string_resolver()(path, options)
+        let path = self.image_path(href, options)?;
+        usvg::ImageHrefResolver::default_string_resolver()(&path, options)
     }
     fn into_fn(self) -> ImageHrefStringResolverFn<'a> {
         let default = usvg::ImageHrefResolver::default_string_resolver();
         Box::new(move |href, options| {
-            let path = Self::strip_file_scheme(href)?;
-            if !self.is_path_allowed(path) {
-                return None;
-            }
-            default(path, options)
+            let path = self.image_path(href, options)?;
+            default(&path, options)
         })
     }
 }
 
 impl HrefFetcher for FileResolver {
     fn fetch(&self, href: &str) -> Option<FetchedResource> {
-        let path = Self::strip_file_scheme(href)?;
-        if !self.is_path_allowed(path) {
-            crate::utils::log_warn!("file path '{}' is not in the allowed directories", path);
-            return None;
-        }
-        match std::fs::read(path) {
+        let path = self.checked_path(Path::new(Self::strip_file_scheme(href)?))?;
+        match std::fs::read(&path) {
             Ok(body) => Some(FetchedResource {
                 content_type: None,
                 body: Arc::new(body),
             }),
             Err(e) => {
-                crate::utils::log_warn!("failed to read '{}': {}", path, e);
+                crate::utils::log_warn!("failed to read '{}': {}", path.display(), e);
                 None
             }
         }
@@ -527,5 +556,57 @@ mod tests {
         let fetcher = FileResolver::with_allowed_dirs(vec![PathBuf::from("/tmp")])
             .with_fallback(FileResolver::new());
         assert!(fetcher.fetch(&file_url).is_some());
+    }
+
+    #[test]
+    fn file_resolver_relative_path_uses_resources_dir() {
+        let test_data_dir = std::path::Path::new("./test_data").canonicalize().unwrap();
+        let resolver = FileResolver::with_allowed_dirs(vec![test_data_dir.clone()]);
+        let options = Options {
+            resources_dir: Some(test_data_dir),
+            ..Options::default()
+        };
+        // `gray.png` exists in `resources_dir`, not in the current directory.
+        assert!(matches!(
+            resolver.get_image_kind("file://gray.png", &options),
+            Some(ImageKind::PNG(_))
+        ));
+    }
+
+    #[test]
+    fn file_resolver_relative_path_cannot_escape_allowed_dirs() {
+        // A copy of `test_data/gray.png` outside the allowed directory.
+        let outside = std::env::temp_dir().join(format!(
+            "usvg-remote-resolvers-{}-escape",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(outside.join("test_data")).unwrap();
+        std::fs::copy("./test_data/gray.png", outside.join("test_data/gray.png")).unwrap();
+
+        let test_data_dir = std::path::Path::new("./test_data").canonicalize().unwrap();
+        let resolver = FileResolver::with_allowed_dirs(vec![test_data_dir]);
+        let options = Options {
+            resources_dir: Some(outside.clone()),
+            ..Options::default()
+        };
+        // Relative to the current directory this is the allowed `./test_data/gray.png`,
+        // but usvg would read `<outside>/test_data/gray.png`.
+        let resolved = resolver.get_image_kind("file://test_data/gray.png", &options);
+        let resolved_fn = resolver.clone().into_fn()("file://test_data/gray.png", &options);
+        std::fs::remove_dir_all(&outside).unwrap();
+        assert!(resolved.is_none());
+        assert!(resolved_fn.is_none());
+    }
+
+    #[test]
+    fn file_resolver_without_allowed_dirs_keeps_relative_paths() {
+        let options = Options {
+            resources_dir: Some(std::path::PathBuf::from("test_data")),
+            ..Options::default()
+        };
+        assert!(matches!(
+            FileResolver::new().get_image_kind("file://gray.png", &options),
+            Some(ImageKind::PNG(_))
+        ));
     }
 }
