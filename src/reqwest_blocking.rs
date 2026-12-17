@@ -127,6 +127,44 @@ mod tests {
     }
 
     #[test]
+    fn nested_svg_does_not_load_external_images() {
+        let mut s = mockito::Server::new();
+        let nested = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+                <image href="{}/gray.png" width="10" height="10" />
+            </svg>"#,
+            s.url()
+        );
+        let svg_mock = s
+            .mock("GET", "/nested.svg")
+            .with_status(200)
+            .with_header("content-type", "image/svg+xml")
+            .with_body(nested)
+            .expect(1)
+            .create();
+        let png_mock = s
+            .mock("GET", "/gray.png")
+            .with_status(200)
+            .with_header("content-type", "image/png")
+            .with_body(include_bytes!("../test_data/gray.png"))
+            .expect(0)
+            .create();
+
+        let mut options = usvg::Options::default();
+        BlockingReqwestResolver::default().set_into_options(&mut options);
+        let kind = BlockingReqwestResolver::default()
+            .get_image_kind(&format!("{}/nested.svg", s.url()), &options)
+            .unwrap();
+        let usvg::ImageKind::SVG(tree) = kind else {
+            panic!("expected an SVG image");
+        };
+        // The nested SVG's own <image> is dropped, not fetched.
+        assert!(!tree.root().has_children());
+        svg_mock.assert();
+        png_mock.assert();
+    }
+
+    #[test]
     fn fetch_bytes() {
         use crate::HrefFetcher;
         let mut s = mockito::Server::new();
@@ -241,43 +279,5 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(resolver.fetch(&format!("{}/slow", s.url())).is_none());
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
-    }
-
-    #[test]
-    fn nested_svg_does_not_load_external_images() {
-        let mut s = mockito::Server::new();
-        let nested = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
-                <image href="{}/gray.png" width="10" height="10" />
-            </svg>"#,
-            s.url()
-        );
-        let svg_mock = s
-            .mock("GET", "/nested.svg")
-            .with_status(200)
-            .with_header("content-type", "image/svg+xml")
-            .with_body(nested)
-            .expect(1)
-            .create();
-        let png_mock = s
-            .mock("GET", "/gray.png")
-            .with_status(200)
-            .with_header("content-type", "image/png")
-            .with_body(include_bytes!("../test_data/gray.png"))
-            .expect(0)
-            .create();
-
-        let mut options = usvg::Options::default();
-        BlockingReqwestResolver::default().set_into_options(&mut options);
-        let kind = BlockingReqwestResolver::default()
-            .get_image_kind(&format!("{}/nested.svg", s.url()), &options)
-            .unwrap();
-        let usvg::ImageKind::SVG(tree) = kind else {
-            panic!("expected an SVG image");
-        };
-        // The nested SVG's own <image> is dropped, not fetched.
-        assert!(!tree.root().has_children());
-        svg_mock.assert();
-        png_mock.assert();
     }
 }
