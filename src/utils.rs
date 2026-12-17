@@ -110,7 +110,11 @@ impl ImageKindTypes {
 
     /// Convert image data into a [`usvg::ImageKind`] based on this image type.
     ///
-    /// For SVG images, the data is parsed into a [`usvg::Tree`] using the given `options`.
+    /// For SVG images, the data is parsed into a [`usvg::Tree`] the same way
+    /// usvg parses nested SVG images ([`usvg::Tree::from_data_nested`]):
+    /// external images referenced by the nested SVG are not loaded and
+    /// `resources_dir` is cleared, so that a fetched SVG cannot make the
+    /// resolver fetch further resources (or itself, recursively).
     /// Returns `None` if the SVG parsing fails.
     pub fn into_image_kind(
         self,
@@ -123,7 +127,7 @@ impl ImageKindTypes {
             Self::Gif => usvg::ImageKind::GIF(vec),
             Self::Webp => usvg::ImageKind::WEBP(vec),
             Self::Svg => {
-                let tree = usvg::Tree::from_data(&vec, options).ok()?;
+                let tree = usvg::Tree::from_data_nested(&vec, options).ok()?;
                 usvg::ImageKind::SVG(tree)
             }
         };
