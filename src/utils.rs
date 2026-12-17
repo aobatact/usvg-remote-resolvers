@@ -10,6 +10,39 @@ macro_rules! log_warn {
 }
 pub(crate) use log_warn;
 
+/// Displays an `href` without its user info and query, so that credentials
+/// and signed-URL tokens do not end up in logs.
+///
+/// Works on the raw string, since the `href` may not be a valid URL (and the
+/// `url` crate is optional). The output format matches
+/// `url_util::Redacted`: the query is replaced with `?<redacted>` and the
+/// fragment is dropped along with it.
+pub(crate) struct RedactedHref<'a>(pub(crate) &'a str);
+
+impl std::fmt::Display for RedactedHref<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let href = self.0;
+        let (rest, query) = match href.split_once('?') {
+            // A `?` after `#` belongs to the fragment, not a query.
+            Some((before, _)) if !before.contains('#') => (before, true),
+            _ => (href, false),
+        };
+        match rest.split_once("://") {
+            Some((scheme, after)) => {
+                let authority_end = after.find(['/', '#']).unwrap_or(after.len());
+                let (authority, path) = after.split_at(authority_end);
+                let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+                write!(f, "{scheme}://{host}{path}")?;
+            }
+            None => f.write_str(rest)?,
+        }
+        if query {
+            f.write_str("?<redacted>")?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(any(feature = "reqwest", feature = "reqwest_http_cache", feature = "s3"))]
 /// Run `future` to completion from synchronous code inside a
 /// multi-threaded tokio runtime.
@@ -167,5 +200,26 @@ mod tests {
         assert_eq!(kind(None, "https://example.com"), None);
         assert_eq!(kind(None, "https://cdn.example/a.b/file"), None);
         assert_eq!(kind(None, "https://cdn/x?name=y.png"), None);
+    }
+
+    #[test]
+    fn redacted_href() {
+        use super::RedactedHref as R;
+        let r = |href| R(href).to_string();
+        assert_eq!(r("https://host/a.png"), "https://host/a.png");
+        assert_eq!(r("https://user:pw@host/a.png"), "https://host/a.png");
+        assert_eq!(r("https://u@h@host/a.png#f"), "https://host/a.png#f");
+        assert_eq!(
+            r("https://bucket/x.png?X-Amz-Signature=abc#frag"),
+            "https://bucket/x.png?<redacted>"
+        );
+        assert_eq!(r("https://user:pw@host?t=1"), "https://host?<redacted>");
+        assert_eq!(
+            r("s3://bucket/key?versionId=1"),
+            "s3://bucket/key?<redacted>"
+        );
+        assert_eq!(r("./images/a.png"), "./images/a.png");
+        assert_eq!(r("a.png#x?y"), "a.png#x?y");
+        assert_eq!(r("not a url @ all"), "not a url @ all");
     }
 }
