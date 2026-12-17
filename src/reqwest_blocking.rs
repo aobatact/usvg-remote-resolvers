@@ -243,6 +243,25 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 
+    /// With a TLS feature enabled, an `https://` request opens a connection
+    /// instead of failing because the scheme is unsupported.
+    #[cfg(any(feature = "rustls-tls", feature = "native-tls"))]
+    #[test]
+    fn https_is_supported() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // The handshake never completes; only the connection attempt matters.
+        let _ = crate::http::default_blocking_client()
+            .get(format!("https://127.0.0.1:{port}/"))
+            .timeout(std::time::Duration::from_millis(500))
+            .send();
+        listener.set_nonblocking(true).unwrap();
+        assert!(
+            listener.accept().is_ok(),
+            "no connection was made for an https URL"
+        );
+    }
+
     #[test]
     fn sensitive_headers_are_not_sent_across_origins() {
         use crate::HrefFetcher;

@@ -32,6 +32,12 @@
 //!
 //! - `reqwest`: Enable the `reqwest` resolver.
 //! - `reqwest_blocking`: Enable the `reqwest_blocking` resolver.
+//! - `rustls-tls` (default): Use rustls (with the webpki root certificates) as the TLS backend of
+//!   the reqwest-based resolvers.
+//! - `native-tls`: Use the platform's native TLS library instead.
+//!
+//! The reqwest-based resolvers need one of the TLS features to fetch `https://` URLs. With
+//! `default-features = false`, enable `rustls-tls` or `native-tls` explicitly.
 //! - `wasip3`: Enable the [`wasip3::WasiP3HttpResolver`], which fetches images through the
 //!   WASIp3 `wasi:http/client` interface (for `wasm32-wasip2` components; must be called
 //!   from an async export task).

@@ -33,7 +33,11 @@ resvg = "0.47.0"
 tokio = { version = "1.43.1", features = ["macros"] }
 
 [features]
-default = ["reqwest_blocking"]
+default = ["reqwest_blocking", "rustls-tls"]
+# TLS backend for the reqwest-based resolvers (needed for `https://` URLs).
+# Enable one of them when using `default-features = false`.
+rustls-tls = ["reqwest?/rustls-tls"]
+native-tls = ["reqwest?/native-tls"]
 reqwest = ["dep:reqwest", "dep:tokio", "dep:url"]
 reqwest_blocking = ["dep:reqwest", "reqwest/blocking", "dep:url"]
 reqwest_http_cache = ["dep:reqwest", "dep:tokio", "dep:reqwest-middleware", "dep:http-cache-reqwest", "dep:url", "dep:http", "dep:async-trait"]
