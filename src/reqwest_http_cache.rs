@@ -237,7 +237,11 @@ impl reqwest_middleware::Middleware for BodySizeLimit {
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(all(
+    test,
+    feature = "reqwest_http_cache_manager_moka",
+    not(target_family = "wasm")
+))]
 mod tests {
     use super::*;
     use http_cache_reqwest::{Cache, CacheMode, HttpCache, HttpCacheOptions};
@@ -255,7 +259,6 @@ mod tests {
             .build()
     }
 
-    #[cfg(feature = "reqwest_http_cache_manager_moka")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn http_cache_moka_resolver() {
         let client = build_cached_client(http_cache_reqwest::MokaManager::default());
@@ -309,7 +312,6 @@ mod tests {
         mock.assert();
     }
 
-    #[cfg(feature = "reqwest_http_cache_manager_moka")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn body_size_limit_applies_before_the_cache_buffers() {
         use crate::HrefFetcher;
